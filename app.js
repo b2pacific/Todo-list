@@ -12,7 +12,9 @@ app.set('view engine', 'ejs');
 app.use(bodyParser.urlencoded({extended: true}));
 app.use(express.static("public"));
 
-mongoose.connect("mongodb://localhost:27017/todolistDB", { useUnifiedTopology: true });
+mongoose.connect("mongodb://localhost:27017/todolistDB").catch(function(err) {
+  console.error("Could not connect to MongoDB", err);
+});
 
 const itemSchema={
   name: String
@@ -42,106 +44,88 @@ const listSchema={
 const List=mongoose.model("List", listSchema);
 
 
-app.get("/", function(req, res) {
+// Redirect to a list by name. Encoding the name keeps a value like "/evil.com"
+// from turning into a protocol-relative redirect to another site.
+function redirectToList(res, listName) {
+  res.redirect("/" + encodeURIComponent(listName));
+}
 
-  Item.find({}, function(err, foundItems){
-
-    if(foundItems.length === 0)
-    {
-      Item.insertMany(defaultItems, function(err){
-      if(err){
-        console.log(err);
-      }
-      else
-      {
-        console.log("Successfully saved default items to DB.");
-
-      }
-      });
+app.get("/", async function(req, res, next) {
+  try {
+    const foundItems = await Item.find({});
+    if (foundItems.length === 0) {
+      await Item.insertMany(defaultItems);
+      console.log("Successfully saved default items to DB.");
       res.redirect("/");
-    }
-    else
+    } else {
       res.render("list", {listTitle: "Today", newListItems: foundItems});
-
-  });
-
-
+    }
+  } catch (err) {
+    next(err);
+  }
 });
 
-app.post("/", function(req, res){
-
+app.post("/", async function(req, res, next) {
   const itemName = req.body.newItem;
-  const listName=req.body.list;
+  const listName = req.body.list;
 
-  const item=new Item({
+  const item = new Item({
     name: itemName
   });
 
-  if(listName === "Today")
-  {
-    item.save();
-    res.redirect("/");
+  try {
+    if (listName === "Today") {
+      await item.save();
+      res.redirect("/");
+    } else {
+      const foundList = await List.findOne({name: listName});
+      if (foundList) {
+        foundList.items.push(item);
+        await foundList.save();
+      }
+      redirectToList(res, listName);
+    }
+  } catch (err) {
+    next(err);
   }
-  else
-  {
-    List.findOne({name: listName}, function(err, foundList){
-      foundList.items.push(item);
-      foundList.save();
-      res.redirect("/"+listName);
-    })
-  }
-
 });
 
-app.post("/delete", function(req, res){
+app.post("/delete", async function(req, res, next) {
+  const checkedBoxId = req.body.checkbox;
+  const listName = req.body.listName;
 
-  const checkedBoxId=req.body.checkbox;
-  const listName=req.body.listName;
-
-  if(listName === "Today")
-  {
-    Item.findByIdAndRemove(checkedBoxId, function(err){
-      if(!err)
-        console.log("Successfully deleted checked item.");
-        res.redirect("/");
-    })
-  }
-  else
-  {
-    List.findOneAndUpdate({name: listName}, {$pull: {items: {_id: checkedBoxId}}}, function(err, foundList){
-      if(!err)
-      {
-        res.redirect("/"+listName);
-      }
-    })
-  }
-
-
-})
-
-app.get("/:category", function(req,res){
-  const customListname=_.capitalize(req.params.category);
-
-  List.findOne({name: customListname}, function(err, foundList){
-    if(!err)
-    {
-      if(!foundList)
-      {
-        const list=new List({
-          name: customListname,
-          items: defaultItems
-        });
-        list.save();
-        res.redirect("/"+customListname);
-      }
-      else
-      {
-          res.render("list", {listTitle: foundList.name, newListItems: foundList.items})
-      }
+  try {
+    if (listName === "Today") {
+      await Item.findByIdAndDelete(checkedBoxId);
+      console.log("Successfully deleted checked item.");
+      res.redirect("/");
+    } else {
+      await List.findOneAndUpdate({name: listName}, {$pull: {items: {_id: checkedBoxId}}});
+      redirectToList(res, listName);
     }
-  })
+  } catch (err) {
+    next(err);
+  }
+});
 
+app.get("/:category", async function(req, res, next) {
+  const customListname = _.capitalize(req.params.category);
 
+  try {
+    const foundList = await List.findOne({name: customListname});
+    if (!foundList) {
+      const list = new List({
+        name: customListname,
+        items: defaultItems
+      });
+      await list.save();
+      redirectToList(res, customListname);
+    } else {
+      res.render("list", {listTitle: foundList.name, newListItems: foundList.items});
+    }
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.get("/about", function(req, res){
